@@ -5,10 +5,10 @@ A phone web app for improv theater: record short snippets (a word, a sentence), 
 **Open it:** https://jakobs.github.io/soundboard/. On the phone, use *Add to Home Screen* to get a full-screen app that also works offline.
 
 ## Use
-- **● Rec**: tap to start recording, tap again to stop. Then name the pad and pick its color and volume. Silence at the start and end is trimmed, and the level is normalized, so pads fire instantly.
-- **Pads**: they fire the moment you touch them. Tapping a pad again restarts it. **■ Stop all** stops everything, including the song.
-- **Song**: *+ Song* loads audio files from the phone. **Duck** lowers the song while a snippet plays (the slider sets how far).
-- **✎ Edit**: tap pads to rename, recolor, reorder or delete them.
+- **● Rec**: tap to start recording, tap again to stop. A new numbered pad appears with its color picked automatically. Silence at the start and end is cut off and the level is evened out.
+- **Pads**: they fire the moment you touch them, and a small ring shows how far along they are. Tapping a pad again restarts it. **■ Stop all** stops everything, including the song.
+- **Song**: *+ Song* loads audio files from the phone.
+- **✎ Edit**: tap a pad to clip it (drag the start and end handles on the waveform), change its volume, move it or delete it. Edit mode also shows *Music volume* and *Music while a snippet plays* (how loud the song stays while a pad is sounding).
 - **☀ Awake**: keeps the screen on during the show.
 
 Everything is stored locally in the browser (IndexedDB) and nothing is uploaded. Recordings live on the device and browser you made them with.

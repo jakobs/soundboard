@@ -1,6 +1,6 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
-const COLORS = ['#e5383b', '#f77f00', '#d4a017', '#2a9d8f', '#3a86ff', '#8338ec', '#ff006e', '#6c757d'];
+const COLORS = ['#e5383b', '#f77f00', '#d4a017', '#2a9d8f', '#3a86ff', '#8338ec', '#ff006e', '#4d908e', '#c9184a', '#577590'];
 
 // ---------- storage (IndexedDB; audio is kept as ArrayBuffer for Safari compatibility) ----------
 let dbp;
@@ -27,7 +27,9 @@ async function tx(store, mode, fn) {
 const getAll = (st) => tx(st, 'readonly', (s) => s.getAll());
 const put = (st, v) => tx(st, 'readwrite', (s) => s.put(v));
 const del = (st, id) => tx(st, 'readwrite', (s) => s.delete(id));
-const strip = ({ buffer, src, error, ...rest }) => rest; // runtime-only fields stay out of the DB
+// runtime-only fields stay out of the DB
+const strip = ({ raw, buffer, src, t0, error, peaks, ...rest }) => rest;
+const saveSnippet = (sn) => put('snippets', strip(sn));
 
 // ---------- audio graph ----------
 const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -45,43 +47,53 @@ const unlock = () => { if (ctx.state !== 'running') ctx.resume(); };
 document.addEventListener('pointerdown', unlock, true);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) unlock(); });
 
-// ---------- snippets ----------
-let snippets = [];
-const active = new Set();
-let editing = false;
-
-// Trim leading/trailing silence and normalise, so pads fire instantly and at even loudness.
-function processBuffer(b) {
-  const ch = b.numberOfChannels, n = b.length;
-  let peak = 0;
-  for (let c = 0; c < ch; c++) { const d = b.getChannelData(c); for (let i = 0; i < n; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; } }
-  if (peak < 1e-4) return b;
+// ---------- clipping ----------
+function peakOf(b, s = 0, e = b.length) {
+  let p = 0;
+  for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = s; i < e; i++) { const a = Math.abs(d[i]); if (a > p) p = a; } }
+  return p;
+}
+// Default clip: cut leading/trailing silence.
+function autoClip(b) {
+  const n = b.length, sr = b.sampleRate, peak = peakOf(b);
+  if (peak < 1e-4) return { start: 0, end: b.duration };
   const thr = peak * 0.06;
   let s = n, e = 0;
-  for (let c = 0; c < ch; c++) {
+  for (let c = 0; c < b.numberOfChannels; c++) {
     const d = b.getChannelData(c);
     for (let i = 0; i < n; i++) if (Math.abs(d[i]) > thr) { if (i < s) s = i; break; }
     for (let i = n - 1; i >= 0; i--) if (Math.abs(d[i]) > thr) { if (i > e) e = i; break; }
   }
-  if (s >= e) return b;
-  s = Math.max(0, s - Math.floor(b.sampleRate * 0.02));
-  e = Math.min(n, e + Math.floor(b.sampleRate * 0.12));
-  const k = Math.min(0.9 / peak, 10);
-  const out = ctx.createBuffer(ch, e - s, b.sampleRate);
-  const fade = Math.min(Math.floor(b.sampleRate * 0.005), (e - s) >> 1);
-  for (let c = 0; c < ch; c++) {
+  if (s >= e) return { start: 0, end: b.duration };
+  return { start: Math.max(0, s / sr - 0.02), end: Math.min(b.duration, e / sr + 0.12) };
+}
+// Cut the clip out of the raw recording, normalise it and add tiny fades against clicks.
+function makeClip(b, clip) {
+  const sr = b.sampleRate;
+  const s = Math.max(0, Math.floor(clip.start * sr)), e = Math.min(b.length, Math.max(s + 1, Math.floor(clip.end * sr)));
+  const peak = peakOf(b, s, e), k = peak > 1e-4 ? Math.min(0.9 / peak, 10) : 1;
+  const len = e - s, out = ctx.createBuffer(b.numberOfChannels, len, sr);
+  const fade = Math.min(Math.floor(sr * 0.005), len >> 1);
+  for (let c = 0; c < b.numberOfChannels; c++) {
     const src = b.getChannelData(c), dst = out.getChannelData(c);
-    for (let i = 0; i < e - s; i++) dst[i] = src[s + i] * k;
-    for (let i = 0; i < fade; i++) { dst[i] *= i / fade; dst[e - s - 1 - i] *= i / fade; }
+    for (let i = 0; i < len; i++) dst[i] = src[s + i] * k;
+    for (let i = 0; i < fade; i++) { dst[i] *= i / fade; dst[len - 1 - i] *= i / fade; }
   }
   return out;
 }
-
 async function prepare(sn) {
-  try { sn.buffer = processBuffer(await ctx.decodeAudioData(sn.data.slice(0))); sn.error = false; }
-  catch (e) { console.error(e); sn.error = true; }
+  try {
+    sn.raw = await ctx.decodeAudioData(sn.data.slice(0));
+    sn.clip ??= autoClip(sn.raw);
+    sn.buffer = makeClip(sn.raw, sn.clip);
+    sn.error = false;
+  } catch (e) { console.error(e); sn.error = true; }
 }
 
+// ---------- snippets ----------
+let snippets = [];
+const active = new Set();
+let editing = false;
 const padEl = (id) => document.querySelector(`.pad[data-id="${id}"]`);
 
 function playSnippet(sn) {
@@ -99,49 +111,60 @@ function playSnippet(sn) {
     updateSongGain();
   };
   sn.src = src;
+  sn.t0 = ctx.currentTime;
   active.add(src);
   src.start();
-  padEl(sn.id)?.classList.add('playing');
+  const el = padEl(sn.id);
+  el?.style.setProperty('--p', 0);
+  el?.classList.add('playing');
   updateSongGain();
+  tick();
 }
 function stopSnippet(sn) { if (sn.src) { try { sn.src.stop(); } catch {} } }
 function stopAll() { snippets.forEach(stopSnippet); }
+
+// progress rings (and the playhead in the clip editor)
+let raf = 0;
+function tick() {
+  cancelAnimationFrame(raf);
+  let any = false;
+  for (const sn of snippets) {
+    if (!sn.src) continue;
+    any = true;
+    const p = Math.min(1, (ctx.currentTime - sn.t0) / sn.buffer.duration);
+    padEl(sn.id)?.style.setProperty('--p', p);
+  }
+  if (cur && dlg.open) drawWave();
+  if (any) raf = requestAnimationFrame(tick);
+}
 
 function fmt(t) { if (!isFinite(t)) t = 0; const m = Math.floor(t / 60), s = Math.floor(t % 60); return `${m}:${String(s).padStart(2, '0')}`; }
 
 function render() {
   const wrap = $('#pads');
   wrap.textContent = '';
-  for (const sn of snippets) {
+  snippets.forEach((sn, i) => {
     const b = document.createElement('button');
     b.className = 'pad' + (sn.error ? ' err' : '') + (sn.src ? ' playing' : '');
     b.dataset.id = sn.id;
-    b.style.setProperty('--c', sn.color);
-    b.textContent = sn.name;
-    const d = document.createElement('span');
-    d.className = 'dur';
-    d.textContent = sn.buffer ? sn.buffer.duration.toFixed(1) + 's' : '';
-    b.append(d);
+    b.style.setProperty('--c', COLORS[i % COLORS.length]);
+    b.innerHTML = `<span class="ring"></span><span class="num">${i + 1}</span><span class="dur">${sn.buffer ? sn.buffer.duration.toFixed(1) + 's' : ''}</span>`;
     // pointerdown fires on touch-start: no click delay, important on stage
     b.addEventListener('pointerdown', (e) => { if (e.button > 0 || editing) return; e.preventDefault(); playSnippet(sn); });
     b.addEventListener('click', () => { if (editing) openEdit(sn); });
     b.addEventListener('contextmenu', (e) => e.preventDefault());
     wrap.append(b);
-  }
+  });
   $('#empty').classList.toggle('hidden', snippets.length > 0);
 }
 
 async function addSnippet(blob) {
-  const n = snippets.length;
-  const sn = {
-    id: crypto.randomUUID(), name: `Snippet ${n + 1}`, color: COLORS[n % COLORS.length], gain: 1,
-    order: (snippets.at(-1)?.order ?? 0) + 1, type: blob.type, data: await blob.arrayBuffer(),
-  };
+  const sn = { id: crypto.randomUUID(), gain: 1, order: (snippets.at(-1)?.order ?? 0) + 1, type: blob.type, data: await blob.arrayBuffer() };
   await prepare(sn);
   snippets.push(sn);
-  await put('snippets', strip(sn));
+  await saveSnippet(sn);
   render();
-  openEdit(sn, true);
+  toast(sn.error ? 'Recording failed' : `Recorded #${snippets.length}`);
 }
 
 // ---------- recording ----------
@@ -176,66 +199,138 @@ async function toggleRecord() {
   recTimer = setInterval(() => { btn.textContent = `■ Stop ${((Date.now() - t0) / 1000).toFixed(1)}s`; }, 100);
 }
 
-// ---------- edit dialog ----------
+// ---------- edit dialog: clip editor ----------
 let cur = null;
 const dlg = $('#editDlg');
-function openEdit(sn, isNew = false) {
+const cv = $('#wave');
+
+function openEdit(sn) {
+  if (!sn.raw) return toast('This recording cannot be edited');
   cur = sn;
-  $('#edName').value = sn.name;
+  sn.peaks = null;
   $('#edGain').value = sn.gain;
-  const cs = $('#edColors');
-  cs.textContent = '';
-  for (const c of COLORS) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.style.background = c;
-    b.className = c === sn.color ? 'sel' : '';
-    b.onclick = () => { sn.color = c; cs.querySelectorAll('button').forEach((x) => x.classList.toggle('sel', x === b)); save(); };
-    cs.append(b);
-  }
+  $('#edTitle').textContent = `Snippet #${snippets.indexOf(sn) + 1}`;
   dlg.showModal();
-  if (isNew) { $('#edName').select(); }
+  drawWave();
 }
-async function save() { if (!cur) return; await put('snippets', strip(cur)); render(); }
-$('#edName').addEventListener('input', (e) => { cur.name = e.target.value.trim() || 'Untitled'; save(); });
-$('#edGain').addEventListener('input', (e) => { cur.gain = +e.target.value; save(); });
+
+function computePeaks(b, w) {
+  const d = b.getChannelData(0), step = b.length / w, out = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    let m = 0;
+    for (let i = Math.floor(x * step), e = Math.floor((x + 1) * step); i < e; i++) { const a = Math.abs(d[i]); if (a > m) m = a; }
+    out[x] = m;
+  }
+  const p = Math.max(...out) || 1;
+  return out.map((v) => v / p);
+}
+
+function drawWave() {
+  const sn = cur;
+  if (!sn) return;
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); sn.peaks = null; }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  sn.peaks ??= computePeaks(sn.raw, Math.max(1, Math.round(W)));
+  const dur = sn.raw.duration, xs = (sn.clip.start / dur) * W, xe = (sn.clip.end / dur) * W;
+  for (let x = 0; x < sn.peaks.length; x++) {
+    const h = Math.max(1, sn.peaks[x] * (H / 2 - 4));
+    g.fillStyle = x >= xs && x <= xe ? '#ffb020' : '#555';
+    g.fillRect(x, H / 2 - h, 1, h * 2);
+  }
+  g.fillStyle = '#0006';
+  g.fillRect(0, 0, xs, H);
+  g.fillRect(xe, 0, W - xe, H);
+  for (const x of [xs, xe]) {
+    g.fillStyle = '#fff';
+    g.fillRect(x - 1.5, 0, 3, H);
+    g.beginPath(); g.arc(x, H / 2, 9, 0, Math.PI * 2); g.fill();
+  }
+  if (sn.src) {
+    const px = ((sn.clip.start + (ctx.currentTime - sn.t0)) / dur) * W;
+    g.fillStyle = '#4cc9f0';
+    g.fillRect(px - 1, 0, 2, H);
+  }
+  $('#clipInfo').textContent = `${sn.clip.start.toFixed(2)}s – ${sn.clip.end.toFixed(2)}s  ·  ${(sn.clip.end - sn.clip.start).toFixed(2)}s`;
+}
+
+let drag = null;
+cv.addEventListener('pointerdown', (e) => {
+  if (!cur) return;
+  const r = cv.getBoundingClientRect(), t = ((e.clientX - r.left) / r.width) * cur.raw.duration;
+  drag = Math.abs(t - cur.clip.start) <= Math.abs(t - cur.clip.end) ? 'start' : 'end';
+  cv.setPointerCapture(e.pointerId);
+  moveHandle(e);
+});
+cv.addEventListener('pointermove', (e) => { if (drag) moveHandle(e); });
+const endDrag = () => {
+  if (!drag) return;
+  drag = null;
+  applyClip();
+  playSnippet(cur); // instant feedback
+};
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+function moveHandle(e) {
+  const r = cv.getBoundingClientRect(), dur = cur.raw.duration;
+  const t = Math.min(dur, Math.max(0, ((e.clientX - r.left) / r.width) * dur));
+  const MIN = 0.05;
+  if (drag === 'start') cur.clip.start = Math.min(t, cur.clip.end - MIN);
+  else cur.clip.end = Math.max(t, cur.clip.start + MIN);
+  drawWave();
+}
+function applyClip() {
+  stopSnippet(cur);
+  cur.buffer = makeClip(cur.raw, cur.clip);
+  saveSnippet(cur);
+  render();
+  drawWave();
+}
+$('#edAuto').onclick = () => { cur.clip = autoClip(cur.raw); applyClip(); };
+$('#edFull').onclick = () => { cur.clip = { start: 0, end: cur.raw.duration }; applyClip(); };
 $('#edPlay').onclick = () => playSnippet(cur);
+$('#edGain').addEventListener('input', (e) => { cur.gain = +e.target.value; saveSnippet(cur); });
 function move(dir) {
   const i = snippets.indexOf(cur), j = i + dir;
   if (j < 0 || j >= snippets.length) return;
   [snippets[i], snippets[j]] = [snippets[j], snippets[i]];
   [snippets[i].order, snippets[j].order] = [snippets[j].order, snippets[i].order];
-  put('snippets', strip(snippets[i])); put('snippets', strip(snippets[j]));
+  saveSnippet(snippets[i]); saveSnippet(snippets[j]);
+  $('#edTitle').textContent = `Snippet #${j + 1}`;
   render();
 }
 $('#edLeft').onclick = () => move(-1);
 $('#edRight').onclick = () => move(1);
 $('#edDelete').onclick = async () => {
-  if (!confirm(`Delete "${cur.name}"?`)) return;
+  if (!confirm(`Delete snippet #${snippets.indexOf(cur) + 1}?`)) return;
   stopSnippet(cur);
   await del('snippets', cur.id);
   snippets = snippets.filter((s) => s !== cur);
-  cur = null;
   dlg.close();
   render();
 };
-dlg.addEventListener('close', () => { cur = null; });
+dlg.addEventListener('close', () => { if (cur) stopSnippet(cur); cur = null; });
 
 // ---------- song player ----------
 let songs = [], songUrl = null;
 const LS = localStorage;
-let songVol = +(LS.getItem('songVol') ?? 0.8), duckOn = LS.getItem('duckOn') !== '0', duckLvl = +(LS.getItem('duckLvl') ?? 0.3);
-$('#songVol').value = songVol; $('#duckOn').checked = duckOn; $('#duckLvl').value = duckLvl;
+let songVol = +(LS.getItem('songVol') ?? 0.8), duckLvl = +(LS.getItem('duckLvl') ?? 0.3);
+$('#songVol').value = songVol;
+$('#duckLvl').value = duckLvl;
+const pct = (v) => Math.round(v * 100) + '%';
+$('#songVolV').textContent = pct(songVol);
+$('#duckLvlV').textContent = pct(duckLvl);
 
 function updateSongGain() {
-  const ducking = duckOn && active.size > 0;
+  const ducking = active.size > 0;
   // fast duck down, gentle recovery
   songGain.gain.setTargetAtTime(songVol * (ducking ? duckLvl : 1), ctx.currentTime, ducking ? 0.04 : 0.3);
 }
 updateSongGain();
-$('#songVol').oninput = (e) => { songVol = +e.target.value; LS.setItem('songVol', songVol); updateSongGain(); };
-$('#duckOn').onchange = (e) => { duckOn = e.target.checked; LS.setItem('duckOn', duckOn ? '1' : '0'); updateSongGain(); };
-$('#duckLvl').oninput = (e) => { duckLvl = +e.target.value; LS.setItem('duckLvl', duckLvl); updateSongGain(); };
+$('#songVol').oninput = (e) => { songVol = +e.target.value; LS.setItem('songVol', songVol); $('#songVolV').textContent = pct(songVol); updateSongGain(); };
+$('#duckLvl').oninput = (e) => { duckLvl = +e.target.value; LS.setItem('duckLvl', duckLvl); $('#duckLvlV').textContent = pct(duckLvl); updateSongGain(); };
 
 function renderSongs() {
   const sel = $('#songSel');
@@ -298,6 +393,7 @@ $('#editBtn').onclick = () => {
   editing = !editing;
   document.body.classList.toggle('editing', editing);
   $('#editBtn').classList.toggle('on', editing);
+  $('#editBtn').textContent = editing ? '✓ Done' : '✎ Edit';
 };
 
 let wake = null, wantWake = false;

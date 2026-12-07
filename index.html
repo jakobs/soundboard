@@ -19,7 +19,7 @@
     <h1>Soundboard</h1>
     <div class="hdr-btns">
       <button id="wakeBtn" class="chip" title="Keep the screen on">☀ Awake</button>
-      <button id="editBtn" class="chip" title="Tap pads to rename, recolor, reorder or delete">✎ Edit</button>
+      <button id="editBtn" class="chip" title="Clip, reorder or delete pads; music settings">✎ Edit</button>
     </div>
   </header>
 
@@ -29,7 +29,7 @@
       <label class="chip file" title="Add song(s) from your phone">+ Song
         <input id="songFile" type="file" accept="audio/*" multiple hidden>
       </label>
-      <button id="songDel" class="chip" title="Remove selected song">🗑</button>
+      <button id="songDel" class="chip edit-only" title="Remove selected song">🗑</button>
     </div>
     <div class="row">
       <button id="playBtn" class="big" aria-label="Play / pause">▶</button>
@@ -38,15 +38,14 @@
         <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
       </div>
     </div>
-    <div class="row small">
-      <label>Song vol <input id="songVol" type="range" min="0" max="1" step="0.01" value="0.8"></label>
-      <label><input id="duckOn" type="checkbox" checked> Duck</label>
-      <label title="Song volume while a snippet plays"><input id="duckLvl" type="range" min="0" max="1" step="0.01" value="0.3"></label>
+    <div class="settings edit-only">
+      <label>Music volume <input id="songVol" type="range" min="0" max="1" step="0.01"><output id="songVolV"></output></label>
+      <label title="How loud the music stays while a snippet plays">Music while a snippet plays <input id="duckLvl" type="range" min="0" max="1" step="0.01"><output id="duckLvlV"></output></label>
     </div>
   </section>
 
   <main id="pads"></main>
-  <p id="empty" class="hint">No snippets yet. Tap <b>● Rec</b> to record a word or sentence, then tap again to stop.</p>
+  <p id="empty" class="hint">No snippets yet. Tap <b>● Rec</b> to record a word or sentence, then tap again to stop. Use <b>✎ Edit</b> to clip it.</p>
 
   <footer>
     <button id="stopAll" class="foot">■ Stop all</button>
@@ -55,12 +54,17 @@
 
   <dialog id="editDlg">
     <form method="dialog">
-      <input id="edName" type="text" placeholder="Name" autocomplete="off">
-      <div id="edColors" class="colors"></div>
+      <div class="row"><b id="edTitle"></b><span id="clipInfo" class="dim"></span></div>
+      <canvas id="wave"></canvas>
+      <p class="dim small">Drag the white handles to set start and end.</p>
+      <div class="row">
+        <button type="button" id="edPlay" class="chip">▶ Play</button>
+        <button type="button" id="edAuto" class="chip">Auto trim</button>
+        <button type="button" id="edFull" class="chip">Full</button>
+      </div>
       <label class="vol">Volume <input id="edGain" type="range" min="0" max="3" step="0.05"></label>
       <div class="row">
         <button type="button" id="edLeft" class="chip">◀ Move</button>
-        <button type="button" id="edPlay" class="chip">▶ Preview</button>
         <button type="button" id="edRight" class="chip">Move ▶</button>
       </div>
       <div class="row">
